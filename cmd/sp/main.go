@@ -32,6 +32,7 @@ func main() {
 		IDPEntityID: *idpBase + "/metadata",
 		IDPSSOURL:   *idpBase + "/sso",
 		IDPCert:     cert,
+		Links:       []sp.Link{{Label: "IdP の状態を見る", URL: *idpBase}},
 	}
 	log.Printf("SP %q: %s", *name, base)
 	log.Fatal(http.ListenAndServe(fmt.Sprintf("localhost:%d", *port), srv.Handler()))

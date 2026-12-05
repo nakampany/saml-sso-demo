@@ -16,6 +16,7 @@ func main() {
 	addr := flag.String("addr", "localhost:8081", "待ち受けアドレス")
 	base := flag.String("base", "http://localhost:8081", "この IdP の外から見た URL")
 	certs := flag.String("certs", "certs", "鍵と証明書を置くディレクトリ")
+	step := flag.Bool("step", false, "SAML Response を画面に表示し、ボタンを押すまで SP に送らない")
 	flag.Parse()
 
 	key, cert, err := saml.LoadOrCreateKeyPair(*certs, "saml-sso-demo idp")
@@ -39,6 +40,8 @@ func main() {
 			"alice": {Name: "alice", Password: "password123", Email: "alice@example.com"},
 			"bob":   {Name: "bob", Password: "password123", Email: "bob@example.com"},
 		},
+		LoginHint: "テスト用アカウント: alice または bob、パスワードは password123",
+		StepMode:  *step,
 	}
 	log.Printf("IdP: %s （証明書: %s/idp-cert.pem）", *base, *certs)
 	log.Fatal(http.ListenAndServe(*addr, srv.Handler()))

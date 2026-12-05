@@ -7,20 +7,40 @@ IdP（本人確認係）と SP（サービス）の両方が入っていて、�
 
 ## 動かし方
 
-ターミナルを 3 つ開きます。
+```sh
+go run ./cmd/demo
+```
+
+IdP と SP 2 つがまとめて起動します。
+
+| 画面 | URL |
+| --- | --- |
+| mail（SP） | http://localhost:8082 |
+| chat（SP） | http://localhost:8083 |
+| IdP | http://localhost:8081 |
+
+確認の手順:
+
+1. http://localhost:8082 を開き「IdP でログイン」を押す
+2. IdP のログイン画面で `alice` / `password123` を入力する（`bob` も同じパスワード）
+3. mail に戻り、ログイン済みになる。画面で検証結果と、受け取った SAML Response を確認できる
+4. 「chat を開く」→「IdP でログイン」を押す → **パスワードを聞かれずに** ログインできる（これが SSO）
+5. 「IdP の状態を見る」→「IdP からログアウト」のあと、サービスからログアウトしてもう一度ログインすると、今度はパスワードを聞かれる
+
+IdP が発行した SAML Response を、SP に送る前に画面で確認したいとき:
+
+```sh
+go run ./cmd/demo -step
+```
+
+IdP と SP を別々のプロセスで動かすこともできます。IdP を最初に起動してください。
+初回に `certs/` へ署名用の鍵と証明書が作られ、SP はその証明書を読み込みます。
 
 ```sh
 go run ./cmd/idp                          # IdP   http://localhost:8081
 go run ./cmd/sp -name mail -port 8082     # SP 1  http://localhost:8082
 go run ./cmd/sp -name chat -port 8083     # SP 2  http://localhost:8083
 ```
-
-IdP を最初に起動してください。初回に `certs/` へ署名用の鍵と証明書が作られ、SP はその証明書を読み込みます。
-
-1. http://localhost:8082 を開き「IdP でログイン」を押す
-2. IdP のログイン画面で `alice` / `password123` を入力する（`bob` も同じパスワード）
-3. mail に戻り、ログイン済みになる
-4. http://localhost:8083 を開き「IdP でログイン」を押す → **パスワードを聞かれずに** ログインできる（これが SSO）
 
 テスト:
 

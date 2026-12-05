@@ -14,7 +14,20 @@ import (
 	"time"
 
 	"github.com/nakampany/saml-sso-demo/internal/saml"
+	"github.com/nakampany/saml-sso-demo/internal/ui"
 )
+
+// Link は画面に出す他のページへのリンクです（もう一方のサービスや IdP）。
+type Link struct {
+	Label, URL string
+}
+
+// session はログイン中の利用者と、検証に通った SAML Response（画面表示用）です。
+type session struct {
+	Identity    saml.Identity
+	ResponseXML string
+	LoggedInAt  time.Time
+}
 
 type Server struct {
 	Name        string // 画面に出す名前。Cookie 名にも使う（localhost では Cookie がポートをまたぐため）
@@ -22,10 +35,11 @@ type Server struct {
 	IDPEntityID string
 	IDPSSOURL   string
 	IDPCert     *x509.Certificate // 事前に登録した IdP の証明書
+	Links       []Link            // 画面に出すリンク（なくてもよい）
 
 	mu       sync.Mutex
-	pending  map[string]time.Time     // 送った AuthnRequest の ID → 期限
-	sessions map[string]saml.Identity // セッション ID → 利用者
+	pending  map[string]time.Time // 送った AuthnRequest の ID → 期限
+	sessions map[string]session   // セッション ID → 利用者
 }
 
 func (s *Server) EntityID() string { return s.BaseURL + "/saml/metadata" }
@@ -43,12 +57,13 @@ func (s *Server) Handler() http.Handler {
 }
 
 func (s *Server) handleHome(w http.ResponseWriter, r *http.Request) {
-	id, ok := s.currentIdentity(r)
-	homeTmpl.Execute(w, struct {
-		Service  string
-		LoggedIn bool
-		Identity saml.Identity
-	}{s.Name, ok, id})
+	sess, ok := s.currentSession(r)
+	homeTmpl.Execute(w, map[string]any{
+		"CSS": ui.CSS, "Service": s.Name, "LoggedIn": ok, "Session": sess, "Links": s.Links,
+		"EntityID": s.EntityID(), "IDP": s.IDPEntityID,
+		"LoggedInAt": sess.LoggedInAt.Format("15:04:05"),
+		"XML":        ui.PrettyXML(sess.ResponseXML),
+	})
 }
 
 // handleLogin は AuthnRequest を作り、利用者を IdP へ送ります。
@@ -122,9 +137,9 @@ func (s *Server) handleACS(w http.ResponseWriter, r *http.Request) {
 	sessionID := hex.EncodeToString(b)
 	s.mu.Lock()
 	if s.sessions == nil {
-		s.sessions = map[string]saml.Identity{}
+		s.sessions = map[string]session{}
 	}
-	s.sessions[sessionID] = *identity
+	s.sessions[sessionID] = session{Identity: *identity, ResponseXML: string(responseXML), LoggedInAt: time.Now()}
 	s.mu.Unlock()
 	http.SetCookie(w, &http.Cookie{Name: s.cookieName(), Value: sessionID, Path: "/", HttpOnly: true, SameSite: http.SameSiteLaxMode})
 	http.Redirect(w, r, "/", http.StatusSeeOther)
@@ -148,27 +163,49 @@ func (s *Server) consumePending(id string) bool {
 	return ok && time.Now().Before(expires)
 }
 
-func (s *Server) currentIdentity(r *http.Request) (saml.Identity, bool) {
+func (s *Server) currentSession(r *http.Request) (session, bool) {
 	c, err := r.Cookie(s.cookieName())
 	if err != nil {
-		return saml.Identity{}, false
+		return session{}, false
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	id, ok := s.sessions[c.Value]
-	return id, ok
+	sess, ok := s.sessions[c.Value]
+	return sess, ok
 }
 
 var homeTmpl = template.Must(template.New("home").Parse(`<!DOCTYPE html>
-<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{{.Service}}</title></head>
-<body style="font-family:sans-serif;max-width:480px;margin:48px auto;padding:0 16px">
-<h1>{{.Service}}</h1>
+<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{.Service}}</title><style>{{.CSS}}</style></head>
+<body><header><b>{{.Service}}</b><span>サービス（SP）</span></header><main>
 {{if .LoggedIn}}
-<p>ようこそ、<strong>{{.Identity.NameID}}</strong> さん。</p>
-<ul>{{range $k, $v := .Identity.Attributes}}<li>{{$k}}: {{$v}}</li>{{end}}</ul>
-<p><a href="/logout">このサービスからログアウト</a></p>
+<div class="card">
+<h1>ようこそ、{{.Session.Identity.NameID}} さん</h1>
+<p><span class="badge">ログイン中</span> <span class="muted">{{.LoggedInAt}} に IdP の証明書でログイン</span></p>
+<table>
+<tr><th>NameID</th><td>{{.Session.Identity.NameID}}</td></tr>
+{{range $k, $v := .Session.Identity.Attributes}}<tr><th>{{$k}}</th><td>{{$v}}</td></tr>{{end}}
+</table>
+<div class="row"><a class="btn ghost" href="/logout">このサービスからログアウト</a></div>
+<p class="muted">ここでログアウトしても IdP にはログインしたままです。もう一度ログインするとパスワードなしで戻れます。</p>
+</div>
+<div class="card">
+<h2>このサービスが確認したこと</h2>
+<ul class="checks">
+<li>署名が、登録済みの IdP 証明書で検証できた</li>
+<li>発行者が <code>{{.IDP}}</code> だった</li>
+<li>宛先がこのサービス（<code>{{.EntityID}}</code>）だった</li>
+<li>有効期限内だった</li>
+<li>このサービスが出した依頼（<code>{{.Session.Identity.InResponseTo}}</code>）への返事だった</li>
+</ul>
+<details><summary>受け取った SAML Response を見る</summary><pre>{{.XML}}</pre></details>
+</div>
 {{else}}
-<p>ログインしていません。</p>
-<p><a href="/login">IdP でログイン</a></p>
+<div class="card">
+<h1>ログインしていません</h1>
+<p class="muted">このサービスはパスワードを持っていません。本人確認は IdP に任せます。</p>
+<div class="row"><a class="btn" href="/login">IdP でログイン</a></div>
+</div>
 {{end}}
-</body></html>`))
+{{if .Links}}<div class="card"><h2>ほかの画面</h2><div class="row">{{range .Links}}<a class="btn ghost" href="{{.URL}}">{{.Label}}</a>{{end}}</div></div>{{end}}
+</main></body></html>`))
